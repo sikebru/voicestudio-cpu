@@ -1,6 +1,10 @@
 name: Build CPU-only VoiceStudio image
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-cpu-image.yml'
   workflow_dispatch:
   schedule:
     - cron: "23 4 * * 1"
