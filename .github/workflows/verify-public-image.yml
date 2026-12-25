@@ -1,0 +1,24 @@
+name: Verify public CPU image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/verify-public-image.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  anonymous-pull:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pull published image without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker logout ghcr.io || true
+          docker pull ghcr.io/sikebru/voicestudio-cpu:latest
+          docker image inspect ghcr.io/sikebru/voicestudio-cpu:latest \
+            --format 'Image={{index .RepoTags 0}} Architecture={{.Architecture}} OS={{.Os}} SizeBytes={{.Size}}'
