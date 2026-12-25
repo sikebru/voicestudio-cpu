@@ -1,0 +1,96 @@
+name: Build CPU-only VoiceStudio image
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * 1"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: voicestudio-cpu-image
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout upstream VoiceStudio source
+        uses: actions/checkout@v4
+        with:
+          repository: debpalash/VoiceStudio
+          ref: main
+          path: upstream
+
+      - name: Prepare CPU-only Dockerfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd upstream
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("deploy/Dockerfile")
+          s = p.read_text()
+          s = s.replace(
+              "ARG BASE_IMAGE=pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime",
+              "ARG BASE_IMAGE=python:3.12-slim"
+          )
+          marker = "# Install `uv` for blazing-fast reliable pip resolution"
+          insert = """# Install the matching CPU-only PyTorch trio before project dependencies.
+          RUN python3 -m pip install --no-cache-dir --break-system-packages \\
+              --index-url https://download.pytorch.org/whl/cpu \\
+              torch==2.10.0 torchaudio==2.10.0 torchvision==0.25.0
+
+          """
+          if marker not in s:
+              raise SystemExit("Could not locate uv installation marker; refusing unsafe patch")
+          s = s.replace(marker, insert + marker, 1)
+          old = """ARG GPU_FLAVOR=cuda
+          RUN python3 -c \\"import os, torch, torchaudio, torchvision; \\
+              flavor = os.environ['GPU_FLAVOR']; \\
+              accel = torch.version.hip if flavor == 'rocm' else torch.version.cuda; \\
+              print(f'torch={torch.__version__} torchaudio={torchaudio.__version__} torchvision={torchvision.__version__} {flavor}={accel}'); \\
+              assert accel, f'base image {flavor} torch was clobbered (now {torch.__version__})'; \\
+              import torchvision.ops; torchvision.ops.nms; \\
+              print('torchvision C++ ops resolve against this torch')\\""""
+          new = """ARG GPU_FLAVOR=cpu
+          RUN python3 -c \\"import torch, torchaudio, torchvision; \\
+              print(f'torch={torch.__version__} torchaudio={torchaudio.__version__} torchvision={torchvision.__version__} cuda={torch.version.cuda}'); \\
+              assert torch.version.cuda is None and torch.version.hip is None, 'Expected CPU-only PyTorch'; \\
+              import torchvision.ops; torchvision.ops.nms; \\
+              print('CPU-only PyTorch and torchvision C++ ops verified')\\""""
+          if old not in s:
+              raise SystemExit("Could not locate exact GPU validation block; refusing unsafe patch")
+          s = s.replace(old, new, 1)
+          p.write_text(s)
+          PY
+          grep -nE 'BASE_IMAGE=|GPU_FLAVOR=|CPU-only PyTorch' deploy/Dockerfile
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish CPU image
+        uses: docker/build-push-action@v6
+        with:
+          context: upstream
+          file: upstream/deploy/Dockerfile
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            BASE_IMAGE=python:3.12-slim
+            GPU_FLAVOR=cpu
+            BUILD_COMMIT=${{ github.sha }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/voicestudio-cpu:latest
+            ghcr.io/${{ github.repository_owner }}/voicestudio-cpu:${{ github.run_number }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
