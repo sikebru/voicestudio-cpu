@@ -31,42 +31,41 @@ jobs:
           cd upstream
           python3 - <<'PY'
           from pathlib import Path
-          p = Path("deploy/Dockerfile")
-          s = p.read_text()
-          s = s.replace(
-              "ARG BASE_IMAGE=pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime",
-              "ARG BASE_IMAGE=python:3.12-slim"
+          import re
+          path = Path("deploy/Dockerfile")
+          source = path.read_text()
+          source, count = re.subn(
+              r"^ARG BASE_IMAGE=pytorch/pytorch:2\.10\.0-cuda12\.8-cudnn9-runtime$",
+              "ARG BASE_IMAGE=python:3.12-slim", source, count=1, flags=re.MULTILINE
           )
+          if count != 1:
+              raise SystemExit("CUDA base declaration not found")
           marker = "# Install `uv` for blazing-fast reliable pip resolution"
-          insert = """# Install the matching CPU-only PyTorch trio before project dependencies.
+          insert = """# Install CPU-only PyTorch before project dependencies.
           RUN python3 -m pip install --no-cache-dir --break-system-packages \\
               --index-url https://download.pytorch.org/whl/cpu \\
               torch==2.10.0 torchaudio==2.10.0 torchvision==0.25.0
 
           """
-          if marker not in s:
-              raise SystemExit("Could not locate uv installation marker; refusing unsafe patch")
-          s = s.replace(marker, insert + marker, 1)
-          old = """ARG GPU_FLAVOR=cuda
-          RUN python3 -c \\"import os, torch, torchaudio, torchvision; \\
-              flavor = os.environ['GPU_FLAVOR']; \\
-              accel = torch.version.hip if flavor == 'rocm' else torch.version.cuda; \\
-              print(f'torch={torch.__version__} torchaudio={torchaudio.__version__} torchvision={torchvision.__version__} {flavor}={accel}'); \\
-              assert accel, f'base image {flavor} torch was clobbered (now {torch.__version__})'; \\
-              import torchvision.ops; torchvision.ops.nms; \\
-              print('torchvision C++ ops resolve against this torch')\\""""
-          new = """ARG GPU_FLAVOR=cpu
-          RUN python3 -c \\"import torch, torchaudio, torchvision; \\
+          if source.count(marker) != 1:
+              raise SystemExit("uv marker not found uniquely")
+          source = source.replace(marker, insert + marker, 1)
+          start = source.find("ARG GPU_FLAVOR=cuda\nRUN python3 -c")
+          end_marker = "print('torchvision C++ ops resolve against this torch')"
+          end = source.find(end_marker, start)
+          if start < 0 or end < 0:
+              raise SystemExit("GPU validation block not found")
+          end = source.find("\n", end)
+          replacement = """ARG GPU_FLAVOR=cpu
+          RUN python3 -c "import torch, torchaudio, torchvision; \\
               print(f'torch={torch.__version__} torchaudio={torchaudio.__version__} torchvision={torchvision.__version__} cuda={torch.version.cuda}'); \\
               assert torch.version.cuda is None and torch.version.hip is None, 'Expected CPU-only PyTorch'; \\
               import torchvision.ops; torchvision.ops.nms; \\
-              print('CPU-only PyTorch and torchvision C++ ops verified')\\""""
-          if old not in s:
-              raise SystemExit("Could not locate exact GPU validation block; refusing unsafe patch")
-          s = s.replace(old, new, 1)
-          p.write_text(s)
+              print('CPU-only PyTorch and torchvision C++ ops verified')"
+          """
+          source = source[:start] + replacement + source[end + 1:]
+          path.write_text(source)
           PY
-          grep -nE 'BASE_IMAGE=|GPU_FLAVOR=|CPU-only PyTorch' deploy/Dockerfile
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
